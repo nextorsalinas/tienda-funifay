@@ -3,7 +3,7 @@
  * Plugin Name:       CobraVoz Pagos QR para WooCommerce
  * Plugin URI:        https://github.com/nextorsalinas/tienda-funifay
  * Description:       Pasarela de pago CoDi vía Pey para WooCommerce. Al pagar, la tienda solicita un QR a tu API (AWS CDK + Lambda Python + DynamoDB), el cliente lo escanea con su app bancaria y la orden se marca pagada automáticamente. Compatible con Checkout Blocks y HPOS, con checkout en español y prellenado demo.
- * Version:           1.2.6
+ * Version:           1.2.7
  * Author:            Nestor Alonso Salinas Salazar
  * License:           GPL-2.0-or-later
  * Text Domain:       cobravoz-codi
@@ -27,7 +27,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit; // Acceso directo prohibido.
 }
 
-define( 'COBRAVOZ_CODI_VERSION', '1.2.6' );
+define( 'COBRAVOZ_CODI_VERSION', '1.2.7' );
 define( 'COBRAVOZ_CODI_DEFAULT_API_URL', 'https://ijvd64bzfc.execute-api.us-east-2.amazonaws.com' );
 
 /**
@@ -458,6 +458,32 @@ function cobravoz_codi_register_rest_webhook() {
 	}
 }
 
+add_action( 'admin_notices', 'cobravoz_codi_admin_notice_webhook_secret' );
+function cobravoz_codi_admin_notice_webhook_secret() {
+	if ( ! current_user_can( 'manage_woocommerce' ) ) {
+		return;
+	}
+	$opts = get_option( 'woocommerce_cobravoz_codi_settings', array() );
+	if ( ! is_array( $opts ) ) {
+		return;
+	}
+	$enabled = ! isset( $opts['enabled'] ) || 'yes' === $opts['enabled'];
+	$secret  = isset( $opts['webhook_secret'] ) ? trim( (string) $opts['webhook_secret'] ) : '';
+	if ( ! $enabled || '' !== $secret ) {
+		return;
+	}
+	$settings_url = admin_url( 'admin.php?page=wc-settings&tab=checkout&section=cobravoz_codi' );
+	echo '<div class="notice notice-warning is-dismissible"><p>';
+	echo wp_kses_post(
+		sprintf(
+			/* translators: %s: enlace a ajustes de la pasarela */
+			__( '<strong>CobraVoz Pagos QR:</strong> El webhook REST (<code>/wp-json/cobravoz/v1/webhook</code>) está deshabilitado por seguridad (fail-closed) hasta que configures un <strong>Secreto del webhook</strong> en <a href="%s">Ajustes de CobraVoz</a>. El sondeo automático de estado sigue funcionando normalmente.', 'cobravoz-codi' ),
+			esc_url( $settings_url )
+		)
+	);
+	echo '</p></div>';
+}
+
 /**
  * Define la pasarela cuando WooCommerce ya cargó.
  */
@@ -635,7 +661,10 @@ function cobravoz_codi_iniciar() {
 				return array( 'result' => 'failure' );
 			}
 
-			$referencia = 'WC-' . $order->get_id() . '-' . strtoupper( wp_generate_password( 6, false, false ) );
+			$token_ref = function_exists( 'random_bytes' )
+				? strtoupper( bin2hex( random_bytes( 8 ) ) )
+				: strtoupper( wp_generate_password( 16, false, false ) );
+			$referencia = 'WC-' . $order->get_id() . '-' . $token_ref;
 
 			$cuerpo = array(
 				'monto'      => (float) $order->get_total(),
@@ -747,8 +776,8 @@ function cobravoz_codi_iniciar() {
 
 			$referencia = (string) $order->get_meta( '_cobravoz_referencia' );
 			if ( ! $order->is_paid() && '' !== $referencia ) {
-				$estado_actual = $this->consultar_estado_api( $referencia );
-				if ( 'pagado' === $estado_actual ) {
+				$consulta = $this->consultar_estado_api( $referencia );
+				if ( 'pagado' === $consulta['estado'] && $this->monto_coincide( $order, $consulta['monto'] ) ) {
 					$this->marcar_pagada( $order, $referencia, 'verificación automática' );
 				}
 			}
@@ -757,9 +786,7 @@ function cobravoz_codi_iniciar() {
 				echo '<div class="cobravoz-codi-box cobravoz-codi-paid" style="text-align:center;padding:24px;border:2px solid #16a34a;background:#f0fdf4;color:#14532d;border-radius:10px;margin:20px 0;">';
 				echo '<h2 style="margin:0 0 8px;color:#15803d;">' . esc_html__( '¡Pago CoDi confirmado!', 'cobravoz-codi' ) . '</h2>';
 				echo '<p style="margin:0;"><strong>' . esc_html__( '¡Pago CoDi confirmado! Gracias por tu compra.', 'cobravoz-codi' ) . '</strong></p>';
-				if ( '' !== $referencia ) {
-					echo '<p style="margin:8px 0 0;font-size:0.95em;">' . esc_html__( 'Referencia:', 'cobravoz-codi' ) . ' <strong>' . esc_html( $referencia ) . '</strong></p>';
-				}
+				echo '<p style="margin:8px 0 0;font-size:0.95em;">' . esc_html__( 'Pedido:', 'cobravoz-codi' ) . ' <strong>#' . esc_html( $order->get_order_number() ) . '</strong></p>';
 				echo '</div>';
 				return;
 			}
@@ -775,9 +802,7 @@ function cobravoz_codi_iniciar() {
 			}
 
 			echo '<p>' . esc_html__( 'Monto:', 'cobravoz-codi' ) . ' <strong>' . wp_kses_post( $order->get_formatted_order_total() ) . '</strong>';
-			if ( '' !== $referencia ) {
-				echo '<br />' . esc_html__( 'Referencia:', 'cobravoz-codi' ) . ' <strong>' . esc_html( $referencia ) . '</strong>';
-			}
+			echo '<br />' . esc_html__( 'Pedido:', 'cobravoz-codi' ) . ' <strong>#' . esc_html( $order->get_order_number() ) . '</strong>';
 			echo '</p>';
 			echo '<p id="cobravoz-estado">' . esc_html__( 'Esperando tu pago… esta página se actualiza sola.', 'cobravoz-codi' ) . '</p>';
 			echo '</div>';
@@ -844,11 +869,32 @@ function cobravoz_codi_iniciar() {
 		}
 
 		/**
-		 * Pregunta a tu API si la referencia ya se pagó.
+		 * Verifica que el monto pagado coincida con el total de la orden (tolerancia < $0.01).
+		 *
+		 * @param WC_Order   $order Orden de WooCommerce.
+		 * @param float|null $monto Monto reportado por la API o webhook.
+		 * @return bool
+		 */
+		private function monto_coincide( $order, $monto ) {
+			if ( null === $monto ) {
+				return true;
+			}
+			return abs( (float) $monto - (float) $order->get_total() ) < 0.01;
+		}
+
+		/**
+		 * Pregunta a tu API si la referencia ya se pagó y devuelve estado + monto.
+		 *
+		 * @param string $referencia Referencia interna de cobro.
+		 * @return array{estado: string, monto: float|null}
 		 */
 		private function consultar_estado_api( $referencia ) {
+			$vacio = array(
+				'estado' => '',
+				'monto'  => null,
+			);
 			if ( '' === $this->api_url || '' === $referencia ) {
-				return '';
+				return $vacio;
 			}
 
 			$ruta = str_replace( '{referencia}', rawurlencode( $referencia ), $this->ruta_estado );
@@ -862,34 +908,50 @@ function cobravoz_codi_iniciar() {
 			);
 
 			if ( is_wp_error( $respuesta ) ) {
-				return '';
+				return $vacio;
 			}
 
 			$datos = json_decode( wp_remote_retrieve_body( $respuesta ), true );
 			if ( ! is_array( $datos ) ) {
-				return '';
+				return $vacio;
 			}
 
 			$fuente = isset( $datos['data'] ) && is_array( $datos['data'] ) ? $datos['data'] : $datos;
 			$estado = isset( $fuente['estado'] ) ? strtolower( sanitize_text_field( $fuente['estado'] ) ) : '';
+			$monto  = null;
+			if ( isset( $fuente['monto'] ) && is_numeric( $fuente['monto'] ) ) {
+				$monto = (float) $fuente['monto'];
+			} elseif ( isset( $fuente['amount'] ) && is_numeric( $fuente['amount'] ) ) {
+				$monto = (float) $fuente['amount'];
+			}
 
 			if ( in_array( $estado, array( 'pagado', 'paid', 'completado', 'completed', 'success' ), true ) ) {
-				return 'pagado';
+				return array(
+					'estado' => 'pagado',
+					'monto'  => $monto,
+				);
 			}
 			if ( in_array( $estado, array( 'pendiente', 'pending', 'esperando', 'waiting' ), true ) ) {
-				return 'pendiente';
+				return array(
+					'estado' => 'pendiente',
+					'monto'  => $monto,
+				);
 			}
-			return '';
+			return $vacio;
 		}
 
 		/**
-		 * Marca la orden como pagada si aún no lo está.
+		 * Marca la orden como pagada una sola vez e invalida la referencia activa para evitar reutilización.
 		 */
 		private function marcar_pagada( $order, $referencia, $origen ) {
-			if ( $order->is_paid() ) {
+			if ( $order->is_paid() || 'yes' === (string) $order->get_meta( '_cobravoz_referencia_usada' ) ) {
 				return;
 			}
 			$order->payment_complete( $referencia );
+			$order->update_meta_data( '_cobravoz_referencia_pagada', $referencia );
+			$order->update_meta_data( '_cobravoz_referencia_usada', 'yes' );
+			$order->delete_meta_data( '_cobravoz_referencia' );
+			$order->save();
 			$order->add_order_note(
 				sprintf(
 					/* translators: 1: origen de la confirmación, 2: referencia */
@@ -921,9 +983,9 @@ function cobravoz_codi_iniciar() {
 			}
 
 			$referencia = (string) $order->get_meta( '_cobravoz_referencia' );
-			$estado     = $this->consultar_estado_api( $referencia );
+			$consulta   = $this->consultar_estado_api( $referencia );
 
-			if ( 'pagado' === $estado ) {
+			if ( 'pagado' === $consulta['estado'] && $this->monto_coincide( $order, $consulta['monto'] ) ) {
 				$this->marcar_pagada( $order, $referencia, 'sondeo de estado' );
 				wp_send_json_success( array( 'estado' => 'pagado' ) );
 			}
@@ -947,22 +1009,38 @@ function cobravoz_codi_iniciar() {
 		}
 
 		/**
-		 * Valida el secreto del webhook si configuraste uno.
+		 * Valida el secreto del webhook (fail-closed: rechaza si está vacío o no coincide).
 		 */
 		public function validar_webhook( $request ) {
 			if ( '' === $this->webhook_secret ) {
-				return true;
+				return new WP_Error(
+					'cobravoz_webhook_disabled',
+					__( 'Webhook deshabilitado: configura el secreto del webhook en los ajustes de CobraVoz.', 'cobravoz-codi' ),
+					array( 'status' => 403 )
+				);
 			}
 			$recibido = (string) $request->get_header( 'x-cobravoz-secret' );
-			return '' !== $recibido && hash_equals( $this->webhook_secret, $recibido );
+			if ( '' === $recibido || ! hash_equals( $this->webhook_secret, $recibido ) ) {
+				return new WP_Error(
+					'cobravoz_webhook_unauthorized',
+					__( 'Firma de webhook inválida.', 'cobravoz-codi' ),
+					array( 'status' => 403 )
+				);
+			}
+			return true;
 		}
 
 		/**
-		 * Recibe el aviso de pago de tu Lambda y marca la orden pagada (compatible con HPOS).
+		 * Recibe el aviso de pago de tu Lambda, valida monto y estado contra AWS y marca la orden pagada (compatible con HPOS).
 		 */
 		public function recibir_webhook( $request ) {
 			$referencia = sanitize_text_field( (string) $request->get_param( 'referencia' ) );
 			$estado     = strtolower( sanitize_text_field( (string) $request->get_param( 'estado' ) ) );
+			$monto_raw  = $request->get_param( 'monto' );
+			if ( null === $monto_raw ) {
+				$monto_raw = $request->get_param( 'amount' );
+			}
+			$monto_req = is_numeric( $monto_raw ) ? (float) $monto_raw : null;
 
 			if ( '' === $referencia ) {
 				return new WP_REST_Response( array( 'ok' => false, 'error' => 'Falta la referencia.' ), 400 );
@@ -987,10 +1065,20 @@ function cobravoz_codi_iniciar() {
 
 			$order = $ordenes[0];
 
+			if ( ! $this->monto_coincide( $order, $monto_req ) ) {
+				$order->add_order_note( 'CobraVoz: webhook rechazado por diferencia de monto.' );
+				return new WP_REST_Response( array( 'ok' => false, 'error' => 'Monto no coincide con el total de la orden.' ), 400 );
+			}
+
 			if ( in_array( $estado, array( 'pagado', 'paid', 'completado', 'completed', 'success' ), true ) ) {
+				$verificacion = $this->consultar_estado_api( $referencia );
+				if ( 'pagado' !== $verificacion['estado'] || ! $this->monto_coincide( $order, $verificacion['monto'] ) ) {
+					$order->add_order_note( 'CobraVoz: webhook no verificado contra la API de AWS.' );
+					return new WP_REST_Response( array( 'ok' => false, 'error' => 'Pago no verificado con la API.' ), 409 );
+				}
 				$this->marcar_pagada( $order, $referencia, 'webhook' );
 			} else {
-				$order->add_order_note( 'CobraVoz: webhook recibido con estado "' . $estado . '". Referencia: ' . $referencia );
+				$order->add_order_note( 'CobraVoz: webhook recibido con estado "' . $estado . '".' );
 			}
 
 			return new WP_REST_Response(
