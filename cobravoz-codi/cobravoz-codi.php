@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name:       CobraVoz Pagos QR para WooCommerce
- * Plugin URI:        https://pey.build
+ * Plugin URI:        https://github.com/nextorsalinas/tienda-funifay
  * Description:       Pasarela de pago CoDi vía Pey para WooCommerce. Al pagar, la tienda solicita un QR a tu API (AWS CDK + Lambda Python + DynamoDB), el cliente lo escanea con su app bancaria y la orden se marca pagada automáticamente. Compatible con Checkout Blocks y HPOS, con checkout en español y prellenado demo.
  * Version:           1.2.6
  * Author:            Nestor Alonso Salinas Salazar

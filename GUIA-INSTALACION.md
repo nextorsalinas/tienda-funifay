@@ -1,4 +1,4 @@
-# Guía de instalación — Cobravoz CoDi en WordPress (bounty)
+# Guía de instalación — CobraVoz Pagos QR en WordPress (bounty)
 
 En corto: vas a crear la tienda **tienda.funifay.com** en tu Hostinger, instalar WordPress + WooCommerce, subir el plugin `cobravoz-codi.zip`, conectarlo a tu API de AWS y hacer una compra de prueba pagando el QR por **$0.01**.
 
@@ -26,7 +26,7 @@ Tiempo estimado: 30–45 minutos si todo sale a la primera. Costo extra: $0, ent
 2. Corre el asistente de configuración: país México, moneda **MXN**, y salta lo que no necesites (envíos, impuestos) — para el demo no hacen falta.
 3. En **WooCommerce > Ajustes > General**, confirma moneda MXN.
 
-## Paso 4. Subir y activar el plugin Cobravoz CoDi
+## Paso 4. Subir y activar el plugin CobraVoz Pagos QR
 
 1. **Plugins > Añadir nuevo > Subir plugin**.
 2. Elige el archivo **`cobravoz-codi.zip`** y dale **Instalar ahora**.
@@ -35,7 +35,7 @@ Tiempo estimado: 30–45 minutos si todo sale a la primera. Costo extra: $0, ent
 ## Paso 5. Configurar la pasarela con tu API de AWS
 
 1. Ve a **WooCommerce > Ajustes > Pagos**.
-2. Busca **Cobravoz CoDi** y dale **Configurar** (o clic en el nombre).
+2. Busca **CobraVoz (CoDi vía Pey)** y dale **Configurar** (o clic en el nombre).
 3. Llena:
    - **Activar**: sí, palomeado.
    - **Título**: `Pagar con CoDi` (ya viene así).
