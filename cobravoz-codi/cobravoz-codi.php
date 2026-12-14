@@ -1,9 +1,9 @@
 <?php
 /**
- * Plugin Name:       Cobravoz CoDi para WooCommerce
+ * Plugin Name:       CobraVoz Pagos QR para WooCommerce
  * Plugin URI:        https://pey.build
- * Description:       Pasarela de pago CoDi para WooCommerce. Al pagar, la tienda le pide un QR de CoDi a tu API (AWS Lambda + Pey), el cliente lo escanea con la app de su banco y la orden se marca pagada automáticamente.
- * Version:           1.0.0
+ * Description:       Pasarela de pago CoDi vía Pey para WooCommerce. Al pagar, la tienda solicita un QR a tu API (AWS CDK + Lambda Python + DynamoDB), el cliente lo escanea con su app bancaria y la orden se marca pagada automáticamente. Compatible con Checkout Blocks y HPOS, con checkout en español y prellenado demo.
+ * Version:           1.2.6
  * Author:            Nestor Alonso Salinas Salazar
  * License:           GPL-2.0-or-later
  * Text Domain:       cobravoz-codi
@@ -11,24 +11,350 @@
  * Requires PHP:      7.4
  * WC requires at least: 7.0
  *
- * Contrato con tu API (configurable en WooCommerce > Ajustes > Pagos > Cobravoz CoDi):
- *   Crear cobro:    POST {api_url}/cobros
- *                   JSON de entrada:  { "monto": 250.00, "concepto": "Pedido #12", "referencia": "WC-12-ABC123" }
- *                   JSON de respuesta: { "qr_url": "https://..." }  o  { "qr_payload": "cadena CoDi..." }
+ * Contrato con tu API (configurable en WooCommerce > Ajustes > Pagos > CobraVoz):
+ *   Crear cobro:      POST {api_url}/cobros
+ *                     JSON entrada:   { "monto": 250.00, "concepto": "Pedido #12", "referencia": "WC-12-ABC123" }
+ *                     JSON respuesta: { "qr_url": "https://.../qr.png", "qr_payload": "..." }
  *   Consultar estado: GET {api_url}/cobros/{referencia}/estado
- *                   JSON de respuesta: { "estado": "pagado" }  o  { "estado": "pendiente" }
- *   Webhook (opcional, tu Lambda avisa a la tienda):
- *                   POST {tienda}/wp-json/cobravoz/v1/webhook
- *                   JSON: { "referencia": "WC-12-ABC123", "estado": "pagado" }
- *                   Encabezado: X-Cobravoz-Secret: <el secreto que pongas en los ajustes>
+ *                     JSON respuesta: { "estado": "pagado" }  o  { "estado": "pendiente" }
+ *   Webhook hacia tienda (Lambda avisa a WordPress):
+ *                     POST {tienda}/wp-json/cobravoz/v1/webhook
+ *                     JSON: { "referencia": "WC-12-ABC123", "estado": "pagado" }
+ *                     Encabezado: X-Cobravoz-Secret: <el secreto configurado en ajustes>
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit; // Acceso directo prohibido.
 }
 
+define( 'COBRAVOZ_CODI_VERSION', '1.2.6' );
+define( 'COBRAVOZ_CODI_DEFAULT_API_URL', 'https://ijvd64bzfc.execute-api.us-east-2.amazonaws.com' );
+
 /**
- * Registra la pasarela en WooCommerce.
+ * Auto-configura la pasarela y purga cachés al actualizar/activar la versión 1.2.1.
+ */
+add_action( 'init', 'cobravoz_codi_auto_bootstrap_settings', 20 );
+function cobravoz_codi_auto_bootstrap_settings() {
+	if ( COBRAVOZ_CODI_VERSION === get_option( 'cobravoz_codi_db_version', '' ) ) {
+		return;
+	}
+
+	$opts = get_option( 'woocommerce_cobravoz_codi_settings', array() );
+	if ( ! is_array( $opts ) ) {
+		$opts = array();
+	}
+
+	if ( empty( $opts['api_url'] ) ) {
+		$opts['enabled']      = 'yes';
+		$opts['demo_prefill'] = 'yes';
+		$opts['title']        = ! empty( $opts['title'] ) ? $opts['title'] : 'Pagar con CoDi';
+		$opts['description']  = ! empty( $opts['description'] )
+			? $opts['description']
+			: 'Escanea el QR con la app de tu banco y paga al instante, sin teclear datos.';
+		$opts['api_url']      = COBRAVOZ_CODI_DEFAULT_API_URL;
+		$opts['ruta_crear']   = ! empty( $opts['ruta_crear'] ) ? $opts['ruta_crear'] : '/cobros';
+		$opts['ruta_estado']  = ! empty( $opts['ruta_estado'] ) ? $opts['ruta_estado'] : '/cobros/{referencia}/estado';
+		update_option( 'woocommerce_cobravoz_codi_settings', $opts );
+	}
+
+	update_option( 'cobravoz_codi_db_version', COBRAVOZ_CODI_VERSION );
+
+	if ( function_exists( 'do_action' ) ) {
+		do_action( 'litespeed_purge_all' );
+	}
+	if ( function_exists( 'wp_cache_flush' ) ) {
+		wp_cache_flush();
+	}
+}
+
+/**
+ * Datos de demostración mexicanos para prellenar el checkout listo para pagar.
+ *
+ * @return array<string, string>
+ */
+function cobravoz_codi_datos_demo() {
+	$state_code = 'DF';
+	if ( function_exists( 'WC' ) && WC()->countries ) {
+		$mx_states = WC()->countries->get_states( 'MX' );
+		if ( is_array( $mx_states ) && isset( $mx_states['CMX'] ) && ! isset( $mx_states['DF'] ) ) {
+			$state_code = 'CMX';
+		}
+	}
+
+	return array(
+		'email'      => 'demo@funifay.com',
+		'first_name' => 'Ana',
+		'last_name'  => 'García',
+		'country'    => 'MX',
+		'address_1'  => 'Av. Reforma 222',
+		'city'       => 'Ciudad de México',
+		'state'      => $state_code,
+		'postcode'   => '06600',
+		'phone'      => '5512345678',
+	);
+}
+
+/**
+ * Indica si el modo de prellenado demo está activo en los ajustes de la pasarela.
+ *
+ * @return bool
+ */
+function cobravoz_codi_demo_prefill_activo() {
+	$ajustes = get_option( 'woocommerce_cobravoz_codi_settings', array() );
+	if ( ! is_array( $ajustes ) || ! isset( $ajustes['demo_prefill'] ) ) {
+		return true;
+	}
+	return 'yes' === $ajustes['demo_prefill'];
+}
+
+/**
+ * Declara compatibilidad con HPOS (tablas de pedidos) y Checkout Blocks.
+ */
+add_action(
+	'before_woocommerce_init',
+	function () {
+		if ( class_exists( '\Automattic\WooCommerce\Utilities\FeaturesUtil' ) ) {
+			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'custom_order_tables', __FILE__, true );
+			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'cart_checkout_blocks', __FILE__, true );
+		}
+	}
+);
+
+/**
+ * Aplica los datos demo en WC()->customer para cualquier campo vacío o estado inválido.
+ */
+function cobravoz_codi_aplicar_datos_demo_en_cliente() {
+	if ( is_admin() || ( defined( 'DOING_CRON' ) && DOING_CRON ) ) {
+		return;
+	}
+	if ( ! cobravoz_codi_demo_prefill_activo() || ! function_exists( 'WC' ) || ! WC()->customer ) {
+		return;
+	}
+
+	$demo      = cobravoz_codi_datos_demo();
+	$customer  = WC()->customer;
+	$dirty     = false;
+	$mx_states = WC()->countries ? WC()->countries->get_states( 'MX' ) : array();
+
+	$pares = array(
+		'email'      => array( 'get_billing_email', 'set_billing_email', null ),
+		'first_name' => array( 'get_billing_first_name', 'set_billing_first_name', 'set_shipping_first_name' ),
+		'last_name'  => array( 'get_billing_last_name', 'set_billing_last_name', 'set_shipping_last_name' ),
+		'country'    => array( 'get_billing_country', 'set_billing_country', 'set_shipping_country' ),
+		'address_1'  => array( 'get_billing_address_1', 'set_billing_address_1', 'set_shipping_address_1' ),
+		'city'       => array( 'get_billing_city', 'set_billing_city', 'set_shipping_city' ),
+		'state'      => array( 'get_billing_state', 'set_billing_state', 'set_shipping_state' ),
+		'postcode'   => array( 'get_billing_postcode', 'set_billing_postcode', 'set_shipping_postcode' ),
+		'phone'      => array( 'get_billing_phone', 'set_billing_phone', 'set_shipping_phone' ),
+	);
+
+	foreach ( $pares as $campo => $metodos ) {
+		list( $getter, $setter_billing, $setter_shipping ) = $metodos;
+		$actual        = trim( (string) $customer->$getter() );
+		$estado_inval  = ( 'state' === $campo && is_array( $mx_states ) && ! empty( $mx_states ) && '' !== $actual && ! isset( $mx_states[ $actual ] ) );
+		if ( '' === $actual || $estado_inval ) {
+			$customer->$setter_billing( $demo[ $campo ] );
+			$dirty = true;
+		}
+		if ( $setter_shipping ) {
+			$getter_shipping    = str_replace( 'set_', 'get_', $setter_shipping );
+			$actual_ship        = trim( (string) $customer->$getter_shipping() );
+			$estado_ship_inval  = ( 'state' === $campo && is_array( $mx_states ) && ! empty( $mx_states ) && '' !== $actual_ship && ! isset( $mx_states[ $actual_ship ] ) );
+			if ( '' === $actual_ship || $estado_ship_inval ) {
+				$customer->$setter_shipping( $demo[ $campo ] );
+				$dirty = true;
+			}
+		}
+	}
+
+	if ( $dirty ) {
+		$customer->save();
+	}
+}
+
+/**
+ * Prellena WC()->customer en /finalizar-compra/ y al hidratar sesión/Store API.
+ */
+add_action( 'template_redirect', 'cobravoz_codi_prellenar_cliente_checkout' );
+function cobravoz_codi_prellenar_cliente_checkout() {
+	if ( is_admin() || ! function_exists( 'is_checkout' ) || ! is_checkout() ) {
+		return;
+	}
+	if ( function_exists( 'is_wc_endpoint_url' ) && is_wc_endpoint_url( 'order-received' ) ) {
+		return;
+	}
+	cobravoz_codi_aplicar_datos_demo_en_cliente();
+}
+
+add_action( 'woocommerce_cart_loaded_from_session', 'cobravoz_codi_aplicar_datos_demo_en_cliente', 20 );
+
+/**
+ * Resuelve el ID del producto demo $0.01 (SKU FUNI-DEMO-001, fallback 24).
+ *
+ * @return int
+ */
+function cobravoz_codi_demo_product_id() {
+	if ( function_exists( 'wc_get_product_id_by_sku' ) ) {
+		$id = (int) wc_get_product_id_by_sku( 'FUNI-DEMO-001' );
+		if ( $id > 0 ) {
+			return $id;
+		}
+	}
+	return 24;
+}
+
+/**
+ * Agrega el producto demo al carrito sin caché, prellena al cliente y redirige directo a /finalizar-compra/.
+ */
+function cobravoz_codi_handle_demo_checkout() {
+	if ( function_exists( 'wc_maybe_define_constant' ) ) {
+		wc_maybe_define_constant( 'DONOTCACHEPAGE', true );
+	}
+	if ( function_exists( 'nocache_headers' ) ) {
+		nocache_headers();
+	}
+
+	if ( function_exists( 'WC' ) ) {
+		if ( WC()->session && method_exists( WC()->session, 'set_customer_session_cookie' ) ) {
+			WC()->session->set_customer_session_cookie( true );
+		}
+		if ( ( ! WC()->cart || ! WC()->session ) && function_exists( 'wc_load_cart' ) ) {
+			wc_load_cart();
+		}
+		if ( WC()->session && method_exists( WC()->session, 'set_customer_session_cookie' ) ) {
+			WC()->session->set_customer_session_cookie( true );
+		}
+
+		$demo_id = cobravoz_codi_demo_product_id();
+		if ( $demo_id > 0 && WC()->cart ) {
+			$cart_id = WC()->cart->generate_cart_id( $demo_id );
+			if ( ! WC()->cart->find_product_in_cart( $cart_id ) ) {
+				WC()->cart->add_to_cart( $demo_id, 1 );
+			}
+			cobravoz_codi_aplicar_datos_demo_en_cliente();
+			WC()->cart->calculate_totals();
+			WC()->cart->set_session();
+		}
+	}
+
+	$checkout_url = function_exists( 'wc_get_checkout_url' ) ? wc_get_checkout_url() : home_url( '/finalizar-compra/' );
+	wp_safe_redirect( $checkout_url );
+	exit;
+}
+
+add_action( 'wc_ajax_cobravoz_demo_checkout', 'cobravoz_codi_handle_demo_checkout' );
+add_action( 'wc_ajax_nopriv_cobravoz_demo_checkout', 'cobravoz_codi_handle_demo_checkout' );
+
+add_action( 'template_redirect', 'cobravoz_codi_maybe_demo_checkout_fallback', 1 );
+function cobravoz_codi_maybe_demo_checkout_fallback() {
+	if ( is_admin() || empty( $_GET['cobravoz_demo_checkout'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		return;
+	}
+	cobravoz_codi_handle_demo_checkout();
+}
+
+/**
+ * Si alguien agrega el producto demo por URL clásica (?add-to-cart=24), redirige directo al checkout.
+ */
+add_filter( 'woocommerce_add_to_cart_redirect', 'cobravoz_codi_redirect_demo_add_to_cart', 20, 2 );
+function cobravoz_codi_redirect_demo_add_to_cart( $url, $adding_to_cart = null ) {
+	if ( ! cobravoz_codi_demo_prefill_activo() ) {
+		return $url;
+	}
+	$demo_id  = cobravoz_codi_demo_product_id();
+	$added_id = 0;
+	if ( $adding_to_cart && is_object( $adding_to_cart ) && method_exists( $adding_to_cart, 'get_id' ) ) {
+		$added_id = (int) $adding_to_cart->get_id();
+	} elseif ( isset( $_REQUEST['add-to-cart'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$added_id = absint( wp_unslash( $_REQUEST['add-to-cart'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+	}
+	if ( ( $added_id > 0 && $added_id === $demo_id ) || ! empty( $_REQUEST['cobravoz_direct'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		return function_exists( 'wc_get_checkout_url' ) ? wc_get_checkout_url() : $url;
+	}
+	return $url;
+}
+
+/**
+ * Encola el interceptor de botones CoDi Demo en portada/catálogo para ir directo a /finalizar-compra/.
+ */
+add_action( 'wp_enqueue_scripts', 'cobravoz_codi_enqueue_demo_direct' );
+function cobravoz_codi_enqueue_demo_direct() {
+	if ( is_admin() || ( function_exists( 'is_checkout' ) && is_checkout() ) ) {
+		return;
+	}
+	if ( ! cobravoz_codi_demo_prefill_activo() ) {
+		return;
+	}
+
+	wp_enqueue_script(
+		'cobravoz-codi-demo-direct',
+		plugins_url( 'assets/demo-direct.js', __FILE__ ),
+		array(),
+		COBRAVOZ_CODI_VERSION,
+		true
+	);
+	wp_localize_script(
+		'cobravoz-codi-demo-direct',
+		'cobravozDemoDirect',
+		array(
+			'triggerUrl'    => add_query_arg( 'wc-ajax', 'cobravoz_demo_checkout', home_url( '/' ) ),
+			'demoProductId' => (string) cobravoz_codi_demo_product_id(),
+			'demoSlug'      => 'juguete-demo-codi-prueba-0-01',
+		)
+	);
+}
+
+/**
+ * Fallback de prellenado para checkout clásico si un campo llega vacío.
+ */
+add_filter( 'woocommerce_checkout_get_value', 'cobravoz_codi_checkout_default_value', 10, 2 );
+function cobravoz_codi_checkout_default_value( $value, $input ) {
+	if ( '' !== (string) $value || ! cobravoz_codi_demo_prefill_activo() ) {
+		return $value;
+	}
+	$demo = cobravoz_codi_datos_demo();
+	foreach ( array( 'billing_', 'shipping_' ) as $prefijo ) {
+		if ( 0 === strpos( $input, $prefijo ) ) {
+			$clave = substr( $input, strlen( $prefijo ) );
+			if ( isset( $demo[ $clave ] ) ) {
+				return $demo[ $clave ];
+			}
+		}
+	}
+	return $value;
+}
+
+/**
+ * Encola el traductor a español y prellenado de Checkout Blocks en /finalizar-compra/.
+ */
+add_action( 'wp_enqueue_scripts', 'cobravoz_codi_enqueue_checkout_es' );
+function cobravoz_codi_enqueue_checkout_es() {
+	if ( is_admin() || ! function_exists( 'is_checkout' ) || ! is_checkout() ) {
+		return;
+	}
+	if ( function_exists( 'is_wc_endpoint_url' ) && is_wc_endpoint_url( 'order-received' ) ) {
+		return;
+	}
+
+	wp_enqueue_script(
+		'cobravoz-codi-checkout-es',
+		plugins_url( 'assets/checkout-es.js', __FILE__ ),
+		array(),
+		COBRAVOZ_CODI_VERSION,
+		true
+	);
+	wp_localize_script(
+		'cobravoz-codi-checkout-es',
+		'cobravozCheckoutDemo',
+		array(
+			'prefill' => cobravoz_codi_demo_prefill_activo(),
+			'address' => cobravoz_codi_datos_demo(),
+		)
+	);
+}
+
+/**
+ * Registra la pasarela en WooCommerce clásico.
  */
 add_filter( 'woocommerce_payment_gateways', 'cobravoz_codi_registrar_pasarela' );
 function cobravoz_codi_registrar_pasarela( $pasarelas ) {
@@ -37,13 +363,109 @@ function cobravoz_codi_registrar_pasarela( $pasarelas ) {
 }
 
 /**
- * La clase se define cuando WooCommerce ya cargó.
+ * Registra soporte nativo para WooCommerce Checkout Blocks.
+ */
+add_action( 'woocommerce_blocks_loaded', 'cobravoz_codi_registrar_blocks' );
+function cobravoz_codi_registrar_blocks() {
+	if ( ! class_exists( '\Automattic\WooCommerce\Blocks\Payments\Integrations\AbstractPaymentMethodType' ) ) {
+		return;
+	}
+
+	if ( ! class_exists( 'WC_Gateway_Cobravoz_Codi_Blocks' ) ) {
+		class WC_Gateway_Cobravoz_Codi_Blocks extends \Automattic\WooCommerce\Blocks\Payments\Integrations\AbstractPaymentMethodType {
+			protected $name = 'cobravoz_codi';
+
+			public function initialize() {
+				$this->settings = get_option( 'woocommerce_cobravoz_codi_settings', array() );
+			}
+
+			public function is_active() {
+				if ( ! is_array( $this->settings ) || ! isset( $this->settings['enabled'] ) ) {
+					return true;
+				}
+				return 'yes' === $this->settings['enabled'];
+			}
+
+			public function get_payment_method_script_handles() {
+				wp_register_script(
+					'cobravoz-codi-blocks',
+					plugins_url( 'assets/blocks.js', __FILE__ ),
+					array( 'wc-blocks-registry', 'wc-settings', 'wp-element', 'wp-html-entities' ),
+					COBRAVOZ_CODI_VERSION,
+					true
+				);
+				return array( 'cobravoz-codi-blocks' );
+			}
+
+			public function get_payment_method_data() {
+				return array(
+					'title'       => isset( $this->settings['title'] ) && '' !== $this->settings['title']
+						? $this->settings['title']
+						: __( 'Pagar con CoDi', 'cobravoz-codi' ),
+					'description' => isset( $this->settings['description'] ) && '' !== $this->settings['description']
+						? $this->settings['description']
+						: __( 'Escanea el QR con la app de tu banco y paga al instante, sin teclear datos.', 'cobravoz-codi' ),
+					'supports'    => array( 'products' ),
+				);
+			}
+		}
+	}
+
+	add_action(
+		'woocommerce_blocks_payment_method_type_registration',
+		function ( \Automattic\WooCommerce\Blocks\Payments\PaymentMethodRegistry $payment_method_registry ) {
+			$payment_method_registry->register( new WC_Gateway_Cobravoz_Codi_Blocks() );
+		}
+	);
+}
+
+/**
+ * Obtiene la instancia de la pasarela incluso fuera del checkout (admin-ajax / REST API).
+ *
+ * @return WC_Gateway_Cobravoz_Codi|null
+ */
+function cobravoz_codi_get_gateway() {
+	if ( ! class_exists( 'WC_Gateway_Cobravoz_Codi' ) && function_exists( 'cobravoz_codi_iniciar' ) ) {
+		cobravoz_codi_iniciar();
+	}
+	if ( ! class_exists( 'WC_Gateway_Cobravoz_Codi' ) ) {
+		return null;
+	}
+	if ( function_exists( 'WC' ) && WC()->payment_gateways() ) {
+		$gateways = WC()->payment_gateways()->payment_gateways();
+		if ( isset( $gateways['cobravoz_codi'] ) && $gateways['cobravoz_codi'] instanceof WC_Gateway_Cobravoz_Codi ) {
+			return $gateways['cobravoz_codi'];
+		}
+	}
+	return new WC_Gateway_Cobravoz_Codi();
+}
+
+add_action( 'wp_ajax_cobravoz_estado', 'cobravoz_codi_dispatch_ajax_estado' );
+add_action( 'wp_ajax_nopriv_cobravoz_estado', 'cobravoz_codi_dispatch_ajax_estado' );
+function cobravoz_codi_dispatch_ajax_estado() {
+	$gateway = cobravoz_codi_get_gateway();
+	if ( ! $gateway ) {
+		wp_send_json_error( array( 'estado' => 'error' ), 500 );
+	}
+	$gateway->ajax_estado();
+}
+
+add_action( 'rest_api_init', 'cobravoz_codi_register_rest_webhook' );
+function cobravoz_codi_register_rest_webhook() {
+	$gateway = cobravoz_codi_get_gateway();
+	if ( $gateway ) {
+		$gateway->registrar_webhook();
+	}
+}
+
+/**
+ * Define la pasarela cuando WooCommerce ya cargó.
  */
 add_action( 'plugins_loaded', 'cobravoz_codi_iniciar', 11 );
 function cobravoz_codi_iniciar() {
 
 	if ( ! class_exists( 'WC_Payment_Gateway' ) ) {
-		return; // WooCommerce no está activo; no hacemos nada.
+		return;
 	}
 
 	class WC_Gateway_Cobravoz_Codi extends WC_Payment_Gateway {
@@ -67,8 +489,8 @@ function cobravoz_codi_iniciar() {
 			$this->id                 = 'cobravoz_codi';
 			$this->icon               = '';
 			$this->has_fields         = false;
-			$this->method_title       = __( 'Cobravoz CoDi', 'cobravoz-codi' );
-			$this->method_description = __( 'Cobra con QR de CoDi usando tu API de Cobravoz (AWS + Pey). El cliente escanea el QR con la app de su banco y la orden se marca pagada sola.', 'cobravoz-codi' );
+			$this->method_title       = __( 'CobraVoz (CoDi vía Pey)', 'cobravoz-codi' );
+			$this->method_description = __( 'Cobra con QR de CoDi usando tu API de CobraVoz (AWS + Pey). El cliente escanea el QR con la app de su banco y la orden se marca pagada sola.', 'cobravoz-codi' );
 			$this->supports           = array( 'products' );
 
 			$this->init_form_fields();
@@ -76,29 +498,19 @@ function cobravoz_codi_iniciar() {
 
 			$this->title          = $this->get_option( 'title', __( 'Pagar con CoDi', 'cobravoz-codi' ) );
 			$this->description    = $this->get_option( 'description', '' );
-			$this->enabled        = $this->get_option( 'enabled', 'no' );
-			$this->api_url        = rtrim( trim( (string) $this->get_option( 'api_url', '' ) ), '/' );
+			$this->enabled        = $this->get_option( 'enabled', 'yes' );
+			$this->api_url        = rtrim( trim( (string) $this->get_option( 'api_url', COBRAVOZ_CODI_DEFAULT_API_URL ) ), '/' );
 			$this->ruta_crear     = '/' . ltrim( trim( (string) $this->get_option( 'ruta_crear', '/cobros' ) ), '/' );
 			$this->ruta_estado    = '/' . ltrim( trim( (string) $this->get_option( 'ruta_estado', '/cobros/{referencia}/estado' ) ), '/' );
 			$this->api_token      = trim( (string) $this->get_option( 'api_token', '' ) );
 			$this->webhook_secret = trim( (string) $this->get_option( 'webhook_secret', '' ) );
 
-			// Guardar ajustes desde el panel de WooCommerce.
 			add_action( 'woocommerce_update_options_payment_gateways_' . $this->id, array( $this, 'process_admin_options' ) );
-
-			// Mostrar el QR en la página de gracias.
 			add_action( 'woocommerce_thankyou_' . $this->id, array( $this, 'mostrar_qr_en_gracias' ) );
-
-			// Consulta de estado por AJAX (cliente con sesión y sin sesión).
-			add_action( 'wp_ajax_cobravoz_estado', array( $this, 'ajax_estado' ) );
-			add_action( 'wp_ajax_nopriv_cobravoz_estado', array( $this, 'ajax_estado' ) );
-
-			// Webhook REST para que tu Lambda avise el pago.
-			add_action( 'rest_api_init', array( $this, 'registrar_webhook' ) );
 		}
 
 		/**
-		 * Campos de ajustes en WooCommerce > Ajustes > Pagos > Cobravoz CoDi.
+		 * Campos de ajustes en WooCommerce > Ajustes > Pagos > CobraVoz.
 		 */
 		public function init_form_fields() {
 			$this->form_fields = array(
@@ -106,7 +518,15 @@ function cobravoz_codi_iniciar() {
 					'title'   => __( 'Activar / desactivar', 'cobravoz-codi' ),
 					'type'    => 'checkbox',
 					'label'   => __( 'Activar Pagar con CoDi', 'cobravoz-codi' ),
-					'default' => 'no',
+					'default' => 'yes',
+				),
+				'demo_prefill' => array(
+					'title'       => __( 'Prellenado demo', 'cobravoz-codi' ),
+					'type'        => 'checkbox',
+					'label'       => __( 'Prellenar datos de checkout en español (modo demo listo para pagar)', 'cobravoz-codi' ),
+					'description' => __( 'Rellena automáticamente correo, nombre y dirección de México en /finalizar-compra/ si están vacíos.', 'cobravoz-codi' ),
+					'default'     => 'yes',
+					'desc_tip'    => true,
 				),
 				'title' => array(
 					'title'       => __( 'Título en el checkout', 'cobravoz-codi' ),
@@ -126,9 +546,9 @@ function cobravoz_codi_iniciar() {
 					'title'       => __( 'URL base de tu API (AWS)', 'cobravoz-codi' ),
 					'type'        => 'text',
 					'description' => __( 'Ejemplo: https://ijvd64bzfc.execute-api.us-east-2.amazonaws.com', 'cobravoz-codi' ),
-					'default'     => '',
+					'default'     => COBRAVOZ_CODI_DEFAULT_API_URL,
 					'desc_tip'    => true,
-					'placeholder' => 'https://tu-api.execute-api.us-east-2.amazonaws.com',
+					'placeholder' => COBRAVOZ_CODI_DEFAULT_API_URL,
 				),
 				'ruta_crear' => array(
 					'title'       => __( 'Ruta para crear cobro (POST)', 'cobravoz-codi' ),
@@ -147,7 +567,7 @@ function cobravoz_codi_iniciar() {
 				'api_token' => array(
 					'title'       => __( 'Token de tu API (opcional)', 'cobravoz-codi' ),
 					'type'        => 'password',
-					'description' => __( 'Si tu Lambda lo pide, se manda como Authorization: Bearer. Déjalo vacío si no lo usas.', 'cobravoz-codi' ),
+					'description' => __( 'Si tu Lambda lo pide (WOOCOMMERCE_API_TOKEN), se manda como Authorization: Bearer. Déjalo vacío si no lo usas.', 'cobravoz-codi' ),
 					'default'     => '',
 					'desc_tip'    => true,
 				),
@@ -173,6 +593,30 @@ function cobravoz_codi_iniciar() {
 		}
 
 		/**
+		 * Extrae un fragmento corto y legible de error desde la respuesta HTTP.
+		 */
+		private function extraer_error_api( $datos, $cuerpo_raw ) {
+			$msg = '';
+			if ( is_array( $datos ) ) {
+				if ( isset( $datos['detail'] ) && is_array( $datos['detail'] ) && ! empty( $datos['detail']['message'] ) ) {
+					$msg = (string) $datos['detail']['message'];
+				} elseif ( isset( $datos['detail'] ) && is_string( $datos['detail'] ) ) {
+					$msg = $datos['detail'];
+				} elseif ( ! empty( $datos['message'] ) ) {
+					$msg = (string) $datos['message'];
+				}
+			}
+			if ( '' === $msg && is_string( $cuerpo_raw ) ) {
+				$msg = $cuerpo_raw;
+			}
+			$msg = sanitize_text_field( wp_strip_all_tags( $msg ) );
+			if ( strlen( $msg ) > 180 ) {
+				$msg = substr( $msg, 0, 180 ) . '...';
+			}
+			return $msg;
+		}
+
+		/**
 		 * Procesa el pago: crea el cobro en tu API y deja la orden en espera.
 		 *
 		 * @param int $order_id ID de la orden.
@@ -191,7 +635,6 @@ function cobravoz_codi_iniciar() {
 				return array( 'result' => 'failure' );
 			}
 
-			// Referencia única que viaja a tu API y regresa en el webhook.
 			$referencia = 'WC-' . $order->get_id() . '-' . strtoupper( wp_generate_password( 6, false, false ) );
 
 			$cuerpo = array(
@@ -214,22 +657,23 @@ function cobravoz_codi_iniciar() {
 			);
 
 			if ( is_wp_error( $respuesta ) ) {
-				$order->add_order_note( 'Cobravoz CoDi: error de conexión con la API: ' . $respuesta->get_error_message() );
+				$order->add_order_note( 'CobraVoz: error de conexión con la API: ' . $respuesta->get_error_message() );
 				wc_add_notice( __( 'No pudimos conectar con el servicio de cobro CoDi. Inténtalo de nuevo en un momento.', 'cobravoz-codi' ), 'error' );
 				return array( 'result' => 'failure' );
 			}
 
-			$codigo = (int) wp_remote_retrieve_response_code( $respuesta );
-			$datos  = json_decode( wp_remote_retrieve_body( $respuesta ), true );
+			$codigo     = (int) wp_remote_retrieve_response_code( $respuesta );
+			$cuerpo_raw = wp_remote_retrieve_body( $respuesta );
+			$datos      = json_decode( $cuerpo_raw, true );
 
 			if ( $codigo < 200 || $codigo >= 300 || ! is_array( $datos ) ) {
-				$order->add_order_note( 'Cobravoz CoDi: la API respondió con código ' . $codigo . '.' );
+				$detalle = $this->extraer_error_api( $datos, $cuerpo_raw );
+				$nota    = 'CobraVoz: la API respondió HTTP ' . $codigo . ( '' !== $detalle ? ' (' . $detalle . ')' : '.' );
+				$order->add_order_note( $nota );
 				wc_add_notice( __( 'El servicio de cobro CoDi no pudo generar tu QR. Inténtalo de nuevo.', 'cobravoz-codi' ), 'error' );
 				return array( 'result' => 'failure' );
 			}
 
-			// Aceptamos varias formas de respuesta para que no tengas que
-			// reescribir tu Lambda: qr_url, qr_payload, qr, o anidado en "data".
 			$qr_url     = '';
 			$qr_payload = '';
 			$fuente     = isset( $datos['data'] ) && is_array( $datos['data'] ) ? $datos['data'] : $datos;
@@ -240,7 +684,6 @@ function cobravoz_codi_iniciar() {
 			if ( ! empty( $fuente['qr_payload'] ) ) {
 				$qr_payload = sanitize_text_field( $fuente['qr_payload'] );
 			} elseif ( ! empty( $fuente['qr'] ) && is_string( $fuente['qr'] ) ) {
-				// Si "qr" es una URL la tratamos como imagen; si no, como payload.
 				if ( 0 === strpos( $fuente['qr'], 'http' ) ) {
 					$qr_url = esc_url_raw( $fuente['qr'] );
 				} else {
@@ -249,12 +692,11 @@ function cobravoz_codi_iniciar() {
 			}
 
 			if ( '' === $qr_url && '' === $qr_payload ) {
-				$order->add_order_note( 'Cobravoz CoDi: la API no devolvió qr_url ni qr_payload.' );
+				$order->add_order_note( 'CobraVoz: la API no devolvió qr_url ni qr_payload.' );
 				wc_add_notice( __( 'El servicio de cobro CoDi no devolvió un QR válido. Inténtalo de nuevo.', 'cobravoz-codi' ), 'error' );
 				return array( 'result' => 'failure' );
 			}
 
-			// Guardamos referencia y QR en la orden para mostrarlos y conciliar.
 			$order->update_meta_data( '_cobravoz_referencia', $referencia );
 			if ( '' !== $qr_url ) {
 				$order->update_meta_data( '_cobravoz_qr_url', $qr_url );
@@ -264,7 +706,6 @@ function cobravoz_codi_iniciar() {
 			}
 			$order->save();
 
-			// La orden queda en espera hasta que el pago se confirme.
 			$order->update_status( 'on-hold', __( 'Esperando pago CoDi. Referencia: ', 'cobravoz-codi' ) . $referencia );
 
 			if ( WC()->cart ) {
@@ -279,12 +720,6 @@ function cobravoz_codi_iniciar() {
 
 		/**
 		 * URL de la imagen del QR para mostrar en la página de gracias.
-		 * Si tu API devuelve qr_url se usa tal cual. Si devuelve qr_payload,
-		 * la imagen se genera con un servicio público de QR; puedes cambiarlo
-		 * con el filtro "cobravoz_qr_image_url".
-		 *
-		 * @param WC_Order $order Orden.
-		 * @return string
 		 */
 		private function url_imagen_qr( $order ) {
 			$qr_url = (string) $order->get_meta( '_cobravoz_qr_url' );
@@ -298,15 +733,11 @@ function cobravoz_codi_iniciar() {
 			}
 
 			$url = 'https://api.qrserver.com/v1/create-qr-code/?size=280x280&margin=10&data=' . rawurlencode( $qr_payload );
-
-			/** Filtro para usar tu propio generador de QR. */
 			return apply_filters( 'cobravoz_qr_image_url', $url, $qr_payload, $order );
 		}
 
 		/**
 		 * Muestra el QR y el estado en la página de gracias, con sondeo AJAX.
-		 *
-		 * @param int $order_id ID de la orden.
 		 */
 		public function mostrar_qr_en_gracias( $order_id ) {
 			$order = wc_get_order( $order_id );
@@ -314,15 +745,28 @@ function cobravoz_codi_iniciar() {
 				return;
 			}
 
+			$referencia = (string) $order->get_meta( '_cobravoz_referencia' );
+			if ( ! $order->is_paid() && '' !== $referencia ) {
+				$estado_actual = $this->consultar_estado_api( $referencia );
+				if ( 'pagado' === $estado_actual ) {
+					$this->marcar_pagada( $order, $referencia, 'verificación automática' );
+				}
+			}
+
 			if ( $order->is_paid() ) {
-				echo '<div class="cobravoz-codi-box"><p><strong>' . esc_html__( '¡Pago CoDi confirmado! Gracias por tu compra.', 'cobravoz-codi' ) . '</strong></p></div>';
+				echo '<div class="cobravoz-codi-box cobravoz-codi-paid" style="text-align:center;padding:24px;border:2px solid #16a34a;background:#f0fdf4;color:#14532d;border-radius:10px;margin:20px 0;">';
+				echo '<h2 style="margin:0 0 8px;color:#15803d;">' . esc_html__( '¡Pago CoDi confirmado!', 'cobravoz-codi' ) . '</h2>';
+				echo '<p style="margin:0;"><strong>' . esc_html__( '¡Pago CoDi confirmado! Gracias por tu compra.', 'cobravoz-codi' ) . '</strong></p>';
+				if ( '' !== $referencia ) {
+					echo '<p style="margin:8px 0 0;font-size:0.95em;">' . esc_html__( 'Referencia:', 'cobravoz-codi' ) . ' <strong>' . esc_html( $referencia ) . '</strong></p>';
+				}
+				echo '</div>';
 				return;
 			}
 
-			$imagen_qr  = $this->url_imagen_qr( $order );
-			$referencia = (string) $order->get_meta( '_cobravoz_referencia' );
+			$imagen_qr = $this->url_imagen_qr( $order );
 
-			echo '<div class="cobravoz-codi-box" style="text-align:center;padding:20px;border:1px solid #ddd;border-radius:8px;margin:20px 0;">';
+			echo '<div class="cobravoz-codi-box" id="cobravoz-codi-box" style="text-align:center;padding:20px;border:1px solid #ddd;border-radius:8px;margin:20px 0;">';
 			echo '<h2>' . esc_html__( 'Paga con CoDi', 'cobravoz-codi' ) . '</h2>';
 			echo '<p>' . esc_html__( 'Abre la app de tu banco, elige CoDi y escanea este código:', 'cobravoz-codi' ) . '</p>';
 
@@ -338,13 +782,32 @@ function cobravoz_codi_iniciar() {
 			echo '<p id="cobravoz-estado">' . esc_html__( 'Esperando tu pago… esta página se actualiza sola.', 'cobravoz-codi' ) . '</p>';
 			echo '</div>';
 
-			// Sondeo cada 5 segundos hasta que la orden quede pagada.
 			$nonce = wp_create_nonce( 'cobravoz_estado_' . $order->get_id() );
 			?>
 			<script>
 			(function () {
 				var intentos = 0;
-				var maxIntentos = 120; // 10 minutos sondeando.
+				var maxIntentos = 200;
+				function mostrarConfirmado() {
+					var box = document.getElementById('cobravoz-codi-box') || document.querySelector('.cobravoz-codi-box');
+					if (box) {
+						box.style.border = '2px solid #16a34a';
+						box.style.background = '#f0fdf4';
+						box.style.color = '#14532d';
+						box.innerHTML = '<h2 style="margin:0 0 8px;color:#15803d;"><?php echo esc_js( __( '¡Pago CoDi confirmado!', 'cobravoz-codi' ) ); ?></h2><p style="margin:0;"><strong><?php echo esc_js( __( '¡Pago confirmado! Actualizando tu pedido…', 'cobravoz-codi' ) ); ?></strong></p>';
+					}
+					setTimeout(function () {
+						try {
+							var u = new URL(window.location.href);
+							if (!u.searchParams.has('paid')) {
+								u.searchParams.set('paid', String(Date.now()));
+								window.location.replace(u.toString());
+								return;
+							}
+						} catch (_) {}
+						window.location.reload();
+					}, 1200);
+				}
 				function consultar() {
 					intentos++;
 					var datos = new FormData();
@@ -361,24 +824,20 @@ function cobravoz_codi_iniciar() {
 					.then(function (r) { return r.json(); })
 					.then(function (resp) {
 						if (resp && resp.success && resp.data && resp.data.estado === 'pagado') {
-							var caja = document.getElementById('cobravoz-estado');
-							if (caja) {
-								caja.innerHTML = '<strong><?php echo esc_js( __( '¡Pago confirmado! Actualizando…', 'cobravoz-codi' ) ); ?></strong>';
-							}
-							setTimeout(function () { window.location.reload(); }, 1500);
+							mostrarConfirmado();
 							return;
 						}
 						if (intentos < maxIntentos) {
-							setTimeout(consultar, 5000);
+							setTimeout(consultar, 3000);
 						}
 					})
 					.catch(function () {
 						if (intentos < maxIntentos) {
-							setTimeout(consultar, 5000);
+							setTimeout(consultar, 3000);
 						}
 					});
 				}
-				setTimeout(consultar, 5000);
+				setTimeout(consultar, 2000);
 			})();
 			</script>
 			<?php
@@ -386,9 +845,6 @@ function cobravoz_codi_iniciar() {
 
 		/**
 		 * Pregunta a tu API si la referencia ya se pagó.
-		 *
-		 * @param string $referencia Referencia del cobro.
-		 * @return string 'pagado', 'pendiente' o '' si no se pudo consultar.
 		 */
 		private function consultar_estado_api( $referencia ) {
 			if ( '' === $this->api_url || '' === $referencia ) {
@@ -417,7 +873,6 @@ function cobravoz_codi_iniciar() {
 			$fuente = isset( $datos['data'] ) && is_array( $datos['data'] ) ? $datos['data'] : $datos;
 			$estado = isset( $fuente['estado'] ) ? strtolower( sanitize_text_field( $fuente['estado'] ) ) : '';
 
-			// Aceptamos sinónimos comunes por si tu Lambda usa otro nombre.
 			if ( in_array( $estado, array( 'pagado', 'paid', 'completado', 'completed', 'success' ), true ) ) {
 				return 'pagado';
 			}
@@ -429,10 +884,6 @@ function cobravoz_codi_iniciar() {
 
 		/**
 		 * Marca la orden como pagada si aún no lo está.
-		 *
-		 * @param WC_Order $order      Orden.
-		 * @param string   $referencia Referencia del cobro.
-		 * @param string   $origen     De dónde vino la confirmación (sondeo o webhook).
 		 */
 		private function marcar_pagada( $order, $referencia, $origen ) {
 			if ( $order->is_paid() ) {
@@ -451,7 +902,6 @@ function cobravoz_codi_iniciar() {
 
 		/**
 		 * AJAX: la página de gracias pregunta si ya se pagó.
-		 * Se valida nonce + llave de la orden para que nadie consulte ajenas.
 		 */
 		public function ajax_estado() {
 			$order_id  = isset( $_POST['order_id'] ) ? absint( wp_unslash( $_POST['order_id'] ) ) : 0;
@@ -498,10 +948,6 @@ function cobravoz_codi_iniciar() {
 
 		/**
 		 * Valida el secreto del webhook si configuraste uno.
-		 * Si no hay secreto, se acepta (útil para pruebas, no ideal en producción).
-		 *
-		 * @param WP_REST_Request $request Petición entrante.
-		 * @return bool
 		 */
 		public function validar_webhook( $request ) {
 			if ( '' === $this->webhook_secret ) {
@@ -512,11 +958,7 @@ function cobravoz_codi_iniciar() {
 		}
 
 		/**
-		 * Recibe el aviso de pago de tu Lambda y marca la orden pagada.
-		 * Cuerpo esperado: { "referencia": "WC-12-ABC123", "estado": "pagado" }
-		 *
-		 * @param WP_REST_Request $request Petición entrante.
-		 * @return WP_REST_Response
+		 * Recibe el aviso de pago de tu Lambda y marca la orden pagada (compatible con HPOS).
 		 */
 		public function recibir_webhook( $request ) {
 			$referencia = sanitize_text_field( (string) $request->get_param( 'referencia' ) );
@@ -526,12 +968,16 @@ function cobravoz_codi_iniciar() {
 				return new WP_REST_Response( array( 'ok' => false, 'error' => 'Falta la referencia.' ), 400 );
 			}
 
-			// Buscar la orden por la referencia guardada en metadatos.
 			$ordenes = wc_get_orders(
 				array(
 					'limit'      => 1,
-					'meta_key'   => '_cobravoz_referencia', // phpcs:ignore WordPress.DB.SlowDBQuery -- búsqueda puntual por referencia.
-					'meta_value' => $referencia, // phpcs:ignore WordPress.DB.SlowDBQuery
+					'meta_query' => array( // phpcs:ignore WordPress.DB.SlowDBQuery
+						array(
+							'key'     => '_cobravoz_referencia',
+							'value'   => $referencia,
+							'compare' => '=',
+						),
+					),
 				)
 			);
 
@@ -544,7 +990,7 @@ function cobravoz_codi_iniciar() {
 			if ( in_array( $estado, array( 'pagado', 'paid', 'completado', 'completed', 'success' ), true ) ) {
 				$this->marcar_pagada( $order, $referencia, 'webhook' );
 			} else {
-				$order->add_order_note( 'Cobravoz CoDi: webhook recibido con estado "' . $estado . '". Referencia: ' . $referencia );
+				$order->add_order_note( 'CobraVoz: webhook recibido con estado "' . $estado . '". Referencia: ' . $referencia );
 			}
 
 			return new WP_REST_Response(
