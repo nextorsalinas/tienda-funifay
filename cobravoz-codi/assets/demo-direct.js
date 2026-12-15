@@ -6,14 +6,6 @@
 
   function isDemoTarget(el) {
     if (!el || el.tagName !== "A") return false;
-    if (
-      el.classList.contains("wm-pill-gold") ||
-      el.classList.contains("wm-demo-chip") ||
-      el.classList.contains("wm-btn-outline-white") ||
-      el.classList.contains("wm-link-arrow")
-    ) {
-      return true;
-    }
     var pid = el.getAttribute("data-product_id") || "";
     if (pid === demoId || pid === "24") return true;
     var href = el.getAttribute("href") || "";
@@ -22,6 +14,9 @@
       href.indexOf("add-to-cart=" + demoId) !== -1 ||
       href.indexOf("add-to-cart=24") !== -1
     ) {
+      return true;
+    }
+    if (el.classList.contains("wm-pill-gold") || el.classList.contains("wm-demo-chip")) {
       return true;
     }
     return false;

@@ -3,7 +3,7 @@
  * Plugin Name:       CobraVoz Pagos QR para WooCommerce
  * Plugin URI:        https://github.com/nextorsalinas/tienda-funifay
  * Description:       Pasarela de pago CoDi vía Pey para WooCommerce. Al pagar, la tienda solicita un QR a tu API (AWS CDK + Lambda Python + DynamoDB), el cliente lo escanea con su app bancaria y la orden se marca pagada automáticamente. Compatible con Checkout Blocks y HPOS, con checkout en español y prellenado demo.
- * Version:           1.2.7
+ * Version:           1.2.8
  * Author:            Nestor Alonso Salinas Salazar
  * License:           GPL-2.0-or-later
  * Text Domain:       cobravoz-codi
@@ -27,13 +27,25 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit; // Acceso directo prohibido.
 }
 
-define( 'COBRAVOZ_CODI_VERSION', '1.2.7' );
+define( 'COBRAVOZ_CODI_VERSION', '1.2.8' );
 define( 'COBRAVOZ_CODI_DEFAULT_API_URL', 'https://ijvd64bzfc.execute-api.us-east-2.amazonaws.com' );
 
 /**
  * Auto-configura la pasarela y purga cachés al actualizar/activar la versión 1.2.1.
  */
 add_action( 'init', 'cobravoz_codi_auto_bootstrap_settings', 20 );
+
+/**
+ * Evita que los navegadores cacheen el HTML durante 7 días (Hostinger max-age=604800).
+ */
+add_filter( 'wp_headers', 'cobravoz_codi_html_revalidate_headers', 99 );
+function cobravoz_codi_html_revalidate_headers( $headers ) {
+	if ( is_admin() || wp_doing_ajax() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) {
+		return $headers;
+	}
+	$headers['Cache-Control'] = 'public, max-age=0, must-revalidate';
+	return $headers;
+}
 function cobravoz_codi_auto_bootstrap_settings() {
 	if ( COBRAVOZ_CODI_VERSION === get_option( 'cobravoz_codi_db_version', '' ) ) {
 		return;
