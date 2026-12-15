@@ -1,0 +1,195 @@
+/* Oculta las 4 tarjetas informativas y la barra de pills/buscador debajo del header */
+.wm-trust-bar,
+.wm-search-strip {
+  display: none !important;
+}
+
+#catalogo-mexicano {
+  margin-top: 16px !important;
+}
+
+/* Acciones en el header (lupa y carrito) */
+header#masthead .site-header-primary-section-right {
+  gap: 12px;
+}
+
+.cv-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 8px;
+  position: relative;
+}
+
+.cv-icon-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff !important;
+  cursor: pointer;
+  text-decoration: none !important;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+
+.cv-icon-btn:hover,
+.cv-icon-btn:focus-visible {
+  background: rgba(255, 255, 255, 0.24);
+  border-color: #ffc220;
+  color: #ffc220 !important;
+  transform: translateY(-1px);
+}
+
+.cv-cart-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #ffc220;
+  color: #0f172a;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 18px;
+  text-align: center;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+
+.cv-cart-badge.is-empty {
+  display: none;
+}
+
+.cv-search-popover {
+  position: absolute;
+  top: calc(100% + 12px);
+  right: 0;
+  width: min(88vw, 320px);
+  background: #ffffff;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 14px;
+  padding: 10px;
+  box-shadow: 0 16px 36px rgba(15, 23, 42, 0.22);
+  display: none;
+  z-index: 9999;
+}
+
+.cv-search-popover.is-open {
+  display: block;
+}
+
+.cv-search-popover form {
+  display: flex;
+  gap: 6px;
+  margin: 0;
+}
+
+.cv-search-popover input[type="search"] {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 10px;
+  font-size: 14px;
+  color: #0f172a;
+  background: #f8fafc;
+}
+
+.cv-search-popover input[type="search"]:focus {
+  outline: none;
+  border-color: #0f4c81;
+  background: #ffffff;
+}
+
+.cv-search-popover button[type="submit"] {
+  height: 38px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 10px;
+  background: #0f4c81;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.cv-search-popover button[type="submit"]:hover {
+  background: #0c3d68;
+}
+
+/* Cards de productos cuadradas y compactas */
+@media (min-width: 768px) {
+  .woocommerce ul.products li.product,
+  .woocommerce-page ul.products li.product {
+    display: flex !important;
+    flex-direction: column !important;
+    aspect-ratio: 1 / 1;
+    padding: 12px !important;
+    overflow: hidden;
+  }
+
+  .woocommerce ul.products li.product .astra-shop-thumbnail-wrap {
+    flex: 1 1 auto;
+    min-height: 0;
+    margin-bottom: 8px !important;
+    overflow: hidden;
+    border-radius: 10px;
+    background: #f8fafc;
+  }
+
+  .woocommerce ul.products li.product .astra-shop-thumbnail-wrap a,
+  .woocommerce ul.products li.product .astra-shop-thumbnail-wrap img {
+    width: 100% !important;
+    height: 100% !important;
+    object-fit: cover !important;
+    margin: 0 !important;
+    display: block;
+  }
+
+  .woocommerce ul.products li.product .astra-shop-summary-wrap {
+    flex: 0 0 auto;
+    padding: 0 !important;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .woocommerce ul.products li.product .ast-woo-product-category {
+    font-size: 11px !important;
+    line-height: 1.2 !important;
+    margin: 0 !important;
+  }
+
+  .woocommerce ul.products li.product .woocommerce-loop-product__title {
+    font-size: 14px !important;
+    line-height: 1.25 !important;
+    margin: 0 !important;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .woocommerce ul.products li.product .price {
+    font-size: 15px !important;
+    line-height: 1.2 !important;
+    margin: 2px 0 !important;
+  }
+
+  .woocommerce ul.products li.product .button,
+  .woocommerce ul.products li.product .add_to_cart_button {
+    padding: 6px 12px !important;
+    font-size: 12px !important;
+    line-height: 1.3 !important;
+    min-height: 0 !important;
+    margin-top: 2px !important;
+    align-self: flex-start;
+  }
+}
