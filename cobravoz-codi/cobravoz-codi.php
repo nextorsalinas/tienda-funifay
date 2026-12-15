@@ -3,7 +3,7 @@
  * Plugin Name:       CobraVoz Pagos QR para WooCommerce
  * Plugin URI:        https://github.com/nextorsalinas/tienda-funifay
  * Description:       Pasarela de pago CoDi vía Pey para WooCommerce. Al pagar, la tienda solicita un QR a tu API (AWS CDK + Lambda Python + DynamoDB), el cliente lo escanea con su app bancaria y la orden se marca pagada automáticamente. Compatible con Checkout Blocks y HPOS, con checkout en español y prellenado demo.
- * Version:           1.2.11
+ * Version:           1.2.12
  * Author:            Nestor Alonso Salinas Salazar
  * License:           GPL-2.0-or-later
  * Text Domain:       cobravoz-codi
@@ -27,7 +27,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit; // Acceso directo prohibido.
 }
 
-define( 'COBRAVOZ_CODI_VERSION', '1.2.11' );
+define( 'COBRAVOZ_CODI_VERSION', '1.2.12' );
 define( 'COBRAVOZ_CODI_DEFAULT_API_URL', 'https://ijvd64bzfc.execute-api.us-east-2.amazonaws.com' );
 
 /**
@@ -70,12 +70,136 @@ function cobravoz_codi_auto_bootstrap_settings() {
 	}
 
 	update_option( 'cobravoz_codi_db_version', COBRAVOZ_CODI_VERSION );
+	cobravoz_codi_seed_extra_toys();
 
 	if ( function_exists( 'do_action' ) ) {
 		do_action( 'litespeed_purge_all' );
 	}
 	if ( function_exists( 'wp_cache_flush' ) ) {
 		wp_cache_flush();
+	}
+}
+
+/**
+ * Crea los 5 juguetes tradicionales adicionales con sus imágenes generadas en wp-content/uploads/nano-toys/.
+ */
+function cobravoz_codi_seed_extra_toys() {
+	if ( '1' === get_option( 'cobravoz_codi_catalog_v2_seeded', '' ) ) {
+		return;
+	}
+	if ( ! class_exists( 'WC_Product_Simple' ) || ! function_exists( 'wc_get_product_id_by_sku' ) ) {
+		return;
+	}
+
+	$upload_dir = wp_upload_dir();
+	$toys_dir   = trailingslashit( $upload_dir['basedir'] ) . 'nano-toys/';
+	if ( ! is_dir( $toys_dir ) ) {
+		return;
+	}
+
+	$cat_term = get_term_by( 'name', 'Juguetes Tradicionales', 'product_cat' );
+	if ( ! $cat_term || is_wp_error( $cat_term ) ) {
+		$inserted = wp_insert_term( 'Juguetes Tradicionales', 'product_cat' );
+		$cat_id   = ( ! is_wp_error( $inserted ) && isset( $inserted['term_id'] ) ) ? (int) $inserted['term_id'] : 0;
+	} else {
+		$cat_id = (int) $cat_term->term_id;
+	}
+
+	$items = array(
+		array(
+			'sku'   => 'FUNI-PIR-006',
+			'name'  => 'Pirinola Mexicana de Madera ("Toma Todo")',
+			'price' => '89.00',
+			'file'  => 'pirinola.jpg',
+			'short' => 'Pirinola artesanal de madera pintada a mano con caras grabadas en español.',
+			'desc'  => 'Clásica pirinola mexicana de seis caras tallada en madera y decorada con franjas artesanales. Ideal para jugar en familia con sus inscripciones tradicionales: Toma Todo, Pon 1, Toma 2 y Todos Ponen.',
+		),
+		array(
+			'sku'   => 'FUNI-MAT-007',
+			'name'  => 'Matraca Tradicional de Madera Pintada a Mano',
+			'price' => '139.00',
+			'file'  => 'matraca.jpg',
+			'short' => 'Matraca mexicana de madera de pino con franjas artesanales de colores.',
+			'desc'  => 'Matraca tradicional mexicana fabricada en madera de pino con mecanismo sonoro de engrane y decoración pintada a mano en tonos azul cobalto, amarillo, magenta y verde esmeralda.',
+		),
+		array(
+			'sku'   => 'FUNI-MAR-008',
+			'name'  => 'Marimba Infantil de Madera Artesanal',
+			'price' => '349.00',
+			'file'  => 'marimba.jpg',
+			'short' => 'Marimba infantil de madera natural con teclas de colores y baquetas incluidas.',
+			'desc'  => 'Marimba artesanal de madera para niños con teclas afinadas pintadas en colores alegres y dos baquetas de madera. Fomenta la coordinación y el gusto musical desde pequeños.',
+		),
+		array(
+			'sku'   => 'FUNI-CAR-009',
+			'name'  => 'Carrito de Madera Artesanal Pintado a Mano',
+			'price' => '229.00',
+			'file'  => 'carrito-madera.jpg',
+			'short' => 'Camioncito tradicional de madera hecho a mano con motivos folclóricos.',
+			'desc'  => 'Carrito artesanal mexicano elaborado en madera maciza con ruedas móviles, acabado suave para niños y detalles pintados a mano con motivos tradicionales.',
+		),
+		array(
+			'sku'   => 'FUNI-CAN-010',
+			'name'  => 'Canicas Mexicanas Artesanales en Bolsa de Manta',
+			'price' => '79.00',
+			'file'  => 'canicas.jpg',
+			'short' => 'Bolsa de manta con canicas de vidrio artesanales de colores vibrantes.',
+			'desc'  => 'Juego clásico de canicas mexicanas de vidrio tipo agüita con espirales multicolor, empacadas en una práctica bolsa de manta natural con jareta.',
+		),
+	);
+
+	if ( ! function_exists( 'wp_generate_attachment_metadata' ) ) {
+		require_once ABSPATH . 'wp-admin/includes/image.php';
+	}
+
+	$all_ready = true;
+	foreach ( $items as $item ) {
+		$img_path = $toys_dir . $item['file'];
+		if ( ! file_exists( $img_path ) ) {
+			$all_ready = false;
+			continue;
+		}
+		$existing_id = (int) wc_get_product_id_by_sku( $item['sku'] );
+		if ( $existing_id > 0 ) {
+			continue;
+		}
+
+		$product = new WC_Product_Simple();
+		$product->set_name( $item['name'] );
+		$product->set_sku( $item['sku'] );
+		$product->set_regular_price( $item['price'] );
+		$product->set_price( $item['price'] );
+		$product->set_short_description( $item['short'] );
+		$product->set_description( $item['desc'] );
+		$product->set_status( 'publish' );
+		$product->set_catalog_visibility( 'visible' );
+		if ( $cat_id > 0 ) {
+			$product->set_category_ids( array( $cat_id ) );
+		}
+
+		$filetype   = wp_check_filetype( $item['file'], null );
+		$attach_url = trailingslashit( $upload_dir['baseurl'] ) . 'nano-toys/' . $item['file'];
+		$attach_id  = wp_insert_attachment(
+			array(
+				'guid'           => $attach_url,
+				'post_mime_type' => $filetype['type'] ? $filetype['type'] : 'image/jpeg',
+				'post_title'     => $item['name'],
+				'post_content'   => '',
+				'post_status'    => 'inherit',
+			),
+			$img_path
+		);
+		if ( ! is_wp_error( $attach_id ) && $attach_id > 0 ) {
+			$attach_data = wp_generate_attachment_metadata( $attach_id, $img_path );
+			wp_update_attachment_metadata( $attach_id, $attach_data );
+			$product->set_image_id( $attach_id );
+		}
+
+		$product->save();
+	}
+
+	if ( $all_ready ) {
+		update_option( 'cobravoz_codi_catalog_v2_seeded', '1' );
 	}
 }
 
@@ -380,16 +504,37 @@ function cobravoz_codi_checkout_default_value( $value, $input ) {
 }
 
 /**
- * Encola el traductor a español y prellenado de Checkout Blocks en /finalizar-compra/.
+ * Textos en español para botones de producto y pestañas en WooCommerce.
+ */
+add_filter( 'woocommerce_product_single_add_to_cart_text', 'cobravoz_codi_es_single_add_to_cart' );
+function cobravoz_codi_es_single_add_to_cart() {
+	return 'Agregar al carrito';
+}
+
+add_filter( 'woocommerce_product_tabs', 'cobravoz_codi_es_product_tabs', 98 );
+function cobravoz_codi_es_product_tabs( $tabs ) {
+	if ( isset( $tabs['description'] ) ) {
+		$tabs['description']['title'] = 'Descripción';
+	}
+	if ( isset( $tabs['reviews'] ) ) {
+		$tabs['reviews']['title'] = preg_replace( '/^Reviews/', 'Reseñas', (string) $tabs['reviews']['title'] );
+	}
+	return $tabs;
+}
+
+/**
+ * Encola el traductor a español en todo el storefront y el prellenado demo en /finalizar-compra/.
  */
 add_action( 'wp_enqueue_scripts', 'cobravoz_codi_enqueue_checkout_es' );
 function cobravoz_codi_enqueue_checkout_es() {
-	if ( is_admin() || ! function_exists( 'is_checkout' ) || ! is_checkout() ) {
+	if ( is_admin() ) {
 		return;
 	}
 	if ( function_exists( 'is_wc_endpoint_url' ) && is_wc_endpoint_url( 'order-received' ) ) {
 		return;
 	}
+
+	$is_checkout = function_exists( 'is_checkout' ) && is_checkout();
 
 	wp_enqueue_script(
 		'cobravoz-codi-checkout-es',
@@ -402,8 +547,9 @@ function cobravoz_codi_enqueue_checkout_es() {
 		'cobravoz-codi-checkout-es',
 		'cobravozCheckoutDemo',
 		array(
-			'prefill' => cobravoz_codi_demo_prefill_activo(),
-			'address' => cobravoz_codi_datos_demo(),
+			'isCheckout' => $is_checkout,
+			'prefill'    => $is_checkout && cobravoz_codi_demo_prefill_activo(),
+			'address'    => cobravoz_codi_datos_demo(),
 		)
 	);
 }

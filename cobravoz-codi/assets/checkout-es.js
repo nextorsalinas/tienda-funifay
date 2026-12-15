@@ -33,7 +33,34 @@
     "Edit": "Editar",
     "Use same address for billing": "Usar la misma dirección para facturación",
     "Shipping options": "Opciones de envío",
-    "Delivery": "Envío"
+    "Delivery": "Envío",
+    "PRODUCT": "PRODUCTO",
+    "Product": "Producto",
+    "CART TOTALS": "TOTAL DEL CARRITO",
+    "Cart totals": "Total del carrito",
+    "Subtotal": "Subtotal",
+    "Estimated total": "Total estimado",
+    "Proceed to Checkout": "Finalizar compra",
+    "Your cart is currently empty!": "¡Tu carrito está vacío!",
+    "Browse store": "Explorar tienda",
+    "New in store": "Novedades en la tienda",
+    "Home": "Inicio",
+    "Add to cart": "Agregar al carrito",
+    "Category:": "Categoría:",
+    "Categories:": "Categorías:",
+    "Description": "Descripción",
+    "There are no reviews yet.": "Todavía no hay reseñas.",
+    "Your rating": "Tu calificación",
+    "Your review": "Tu reseña",
+    "Name": "Nombre",
+    "Email": "Correo electrónico",
+    "Submit": "Enviar",
+    "Related products": "Productos relacionados",
+    "Quantity": "Cantidad",
+    "Remove item": "Eliminar producto",
+    "Remove": "Eliminar",
+    "Powered by": "Impulsado por",
+    "Astra WordPress Theme": "Juguetería Mexicana Funifay"
   };
 
   function translateNode(root) {
@@ -76,6 +103,26 @@
       }
       if (trimmed === "Privacy Policy") {
         node.nodeValue = "Política de Privacidad";
+        continue;
+      }
+      if (/^Reviews \((\d+)\)$/.test(trimmed)) {
+        node.nodeValue = raw.replace(/Reviews \((\d+)\)/, "Reseñas ($1)");
+        continue;
+      }
+      if (trimmed.indexOf("Be the first to review ") === 0) {
+        node.nodeValue = raw.replace("Be the first to review ", "Sé el primero en opinar sobre ");
+        continue;
+      }
+      if (trimmed.indexOf("Your rating") === 0) {
+        node.nodeValue = raw.replace("Your rating", "Tu calificación");
+        continue;
+      }
+      if (trimmed.indexOf("Your review") === 0) {
+        node.nodeValue = raw.replace("Your review", "Tu reseña");
+        continue;
+      }
+      if (trimmed.indexOf("Powered by") !== -1) {
+        node.nodeValue = raw.replace("Powered by", "Impulsado por");
       }
     }
 
@@ -92,6 +139,27 @@
       var ph = (withPh[j].getAttribute("placeholder") || "").trim();
       if (EXACT_MAP[ph]) {
         withPh[j].setAttribute("placeholder", EXACT_MAP[ph]);
+      }
+    }
+
+    var withAria = root.querySelectorAll("[aria-label]");
+    for (var k = 0; k < withAria.length; k++) {
+      var al = withAria[k].getAttribute("aria-label") || "";
+      if (al.indexOf("Reduce quantity of ") === 0) {
+        withAria[k].setAttribute("aria-label", al.replace("Reduce quantity of ", "Reducir cantidad de "));
+      } else if (al.indexOf("Increase quantity of ") === 0) {
+        withAria[k].setAttribute("aria-label", al.replace("Increase quantity of ", "Aumentar cantidad de "));
+      } else if (al.indexOf("Remove ") === 0 && al.indexOf(" from cart") !== -1) {
+        withAria[k].setAttribute(
+          "aria-label",
+          al.replace("Remove ", "Eliminar ").replace(" from cart", " del carrito")
+        );
+      } else if (al === "View full-screen image gallery") {
+        withAria[k].setAttribute("aria-label", "Ver galería en pantalla completa");
+      } else if (al === "Product quantity") {
+        withAria[k].setAttribute("aria-label", "Cantidad del producto");
+      } else if (al.indexOf("Add to cart:") === 0) {
+        withAria[k].setAttribute("aria-label", al.replace("Add to cart:", "Agregar al carrito:"));
       }
     }
   }
@@ -196,24 +264,30 @@
   }
 
   function boot() {
-    var container = document.querySelector(".wp-block-woocommerce-checkout") || document.body;
-    expandBillingAddress();
-    translateNode(container);
-    applyDemoPrefill();
+    var cfg = window.cobravozCheckoutDemo || {};
+    var isCheckout = !!cfg.isCheckout || !!document.querySelector(".wp-block-woocommerce-checkout");
+    var container = document.querySelector(".wp-block-woocommerce-checkout, .wp-block-woocommerce-cart") || document.body;
 
-    var observer = new MutationObserver(function () {
-      expandBillingAddress();
+    function tick() {
+      if (isCheckout) {
+        expandBillingAddress();
+      }
       translateNode(container);
-      applyDemoPrefill();
-    });
+      if (container !== document.body) {
+        translateNode(document.querySelector("footer") || document.body);
+      }
+      if (isCheckout) {
+        applyDemoPrefill();
+      }
+    }
+
+    tick();
+
+    var observer = new MutationObserver(tick);
     observer.observe(container, { childList: true, subtree: true });
 
     [250, 700, 1400, 2200].forEach(function (delay) {
-      setTimeout(function () {
-        expandBillingAddress();
-        translateNode(container);
-        applyDemoPrefill();
-      }, delay);
+      setTimeout(tick, delay);
     });
   }
 
