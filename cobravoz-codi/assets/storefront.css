@@ -1,6 +1,13 @@
-/* Oculta las 4 tarjetas informativas y la barra de pills/buscador debajo del header */
+/* Oculta las 4 tarjetas informativas, la barra de pills/buscador y la palabra Carrito en el menú */
 .wm-trust-bar,
-.wm-search-strip {
+.wm-search-strip,
+header#masthead li.menu-item:has(> a[href*="/carrito"]) {
+  display: none !important;
+}
+
+/* Elimina el botón flotante circular azul sobre la imagen al hacer hover */
+.woocommerce ul.products li.product .ast-on-card-button,
+.woocommerce-page ul.products li.product .ast-on-card-button {
   display: none !important;
 }
 
@@ -137,21 +144,20 @@ header#masthead .site-header-primary-section-right {
   background: #0c3d68;
 }
 
-/* Cards de productos cuadradas y compactas */
+/* Cards de productos proporcionales a la imagen y compactas */
 @media (min-width: 768px) {
   .woocommerce ul.products li.product,
   .woocommerce-page ul.products li.product {
     display: flex !important;
     flex-direction: column !important;
-    aspect-ratio: 1 / 1;
-    padding: 12px !important;
-    overflow: hidden;
+    height: auto !important;
+    padding: 10px !important;
   }
 
   .woocommerce ul.products li.product .astra-shop-thumbnail-wrap {
-    flex: 1 1 auto;
-    min-height: 0;
-    margin-bottom: 8px !important;
+    width: 100%;
+    aspect-ratio: 5 / 4;
+    margin-bottom: 6px !important;
     overflow: hidden;
     border-radius: 10px;
     background: #f8fafc;
@@ -171,19 +177,20 @@ header#masthead .site-header-primary-section-right {
     padding: 0 !important;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 2px;
   }
 
   .woocommerce ul.products li.product .ast-woo-product-category {
-    font-size: 11px !important;
-    line-height: 1.2 !important;
+    font-size: 10.5px !important;
+    line-height: 1.15 !important;
     margin: 0 !important;
   }
 
   .woocommerce ul.products li.product .woocommerce-loop-product__title {
-    font-size: 14px !important;
-    line-height: 1.25 !important;
+    font-size: 13px !important;
+    line-height: 1.2 !important;
     margin: 0 !important;
+    padding: 0 !important;
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
@@ -191,18 +198,19 @@ header#masthead .site-header-primary-section-right {
   }
 
   .woocommerce ul.products li.product .price {
-    font-size: 15px !important;
+    font-size: 14px !important;
     line-height: 1.2 !important;
-    margin: 2px 0 !important;
+    margin: 2px 0 4px !important;
   }
 
   .woocommerce ul.products li.product .button,
-  .woocommerce ul.products li.product .add_to_cart_button {
-    padding: 6px 12px !important;
+  .woocommerce ul.products li.product .add_to_cart_button:not(.ast-on-card-button) {
+    padding: 6px 14px !important;
     font-size: 12px !important;
-    line-height: 1.3 !important;
+    line-height: 1.25 !important;
     min-height: 0 !important;
     margin-top: 2px !important;
     align-self: flex-start;
+    width: auto !important;
   }
 }

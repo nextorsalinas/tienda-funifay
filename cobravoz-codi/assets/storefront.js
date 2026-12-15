@@ -72,6 +72,20 @@
   }
 
   function injectHeaderIcons() {
+    var menuCartLinks = document.querySelectorAll('header#masthead .menu-item a[href*="/carrito"]');
+    for (var m = 0; m < menuCartLinks.length; m++) {
+      var li = menuCartLinks[m].closest("li.menu-item");
+      if (li) li.style.display = "none";
+    }
+
+    var addBtns = document.querySelectorAll("ul.products li.product .add_to_cart_button");
+    for (var b = 0; b < addBtns.length; b++) {
+      var btnTxt = (addBtns[b].textContent || "").trim();
+      if (/^add to cart$/i.test(btnTxt)) {
+        addBtns[b].textContent = "Agregar";
+      }
+    }
+
     var targets = [
       document.querySelector("#ast-desktop-header .site-header-primary-section-right"),
       document.querySelector("#ast-mobile-header .site-header-primary-section-right"),
