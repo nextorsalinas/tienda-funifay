@@ -1,4 +1,4 @@
-# CobraVoz Pagos QR para WooCommerce (v1.2.9)
+# CobraVoz Pagos QR para WooCommerce (v1.2.10)
 
 Pasarela de pago CoDi vía Pey para WooCommerce impulsada por el backend de **CobraVoz en AWS** (AWS CDK + API Gateway + Lambda Python + DynamoDB).
 
