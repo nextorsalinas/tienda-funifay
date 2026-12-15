@@ -3,7 +3,7 @@
  * Plugin Name:       CobraVoz Pagos QR para WooCommerce
  * Plugin URI:        https://github.com/nextorsalinas/tienda-funifay
  * Description:       Pasarela de pago CoDi vía Pey para WooCommerce. Al pagar, la tienda solicita un QR a tu API (AWS CDK + Lambda Python + DynamoDB), el cliente lo escanea con su app bancaria y la orden se marca pagada automáticamente. Compatible con Checkout Blocks y HPOS, con checkout en español y prellenado demo.
- * Version:           1.2.12
+ * Version:           1.2.13
  * Author:            Nestor Alonso Salinas Salazar
  * License:           GPL-2.0-or-later
  * Text Domain:       cobravoz-codi
@@ -27,7 +27,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit; // Acceso directo prohibido.
 }
 
-define( 'COBRAVOZ_CODI_VERSION', '1.2.12' );
+define( 'COBRAVOZ_CODI_VERSION', '1.2.13' );
 define( 'COBRAVOZ_CODI_DEFAULT_API_URL', 'https://ijvd64bzfc.execute-api.us-east-2.amazonaws.com' );
 
 /**
@@ -408,6 +408,17 @@ function cobravoz_codi_redirect_demo_add_to_cart( $url, $adding_to_cart = null )
 		return function_exists( 'wc_get_checkout_url' ) ? wc_get_checkout_url() : $url;
 	}
 	return $url;
+}
+
+/**
+ * Amplía el límite del shortcode [products] en el catálogo principal para mostrar todos los juguetes.
+ */
+add_filter( 'shortcode_atts_products', 'cobravoz_codi_expand_products_shortcode_limit', 10, 4 );
+function cobravoz_codi_expand_products_shortcode_limit( $out, $pairs, $atts, $shortcode ) {
+	if ( isset( $out['limit'] ) && (int) $out['limit'] > 1 && (int) $out['limit'] < 20 ) {
+		$out['limit'] = 24;
+	}
+	return $out;
 }
 
 /**
