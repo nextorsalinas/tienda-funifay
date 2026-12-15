@@ -3,7 +3,7 @@
  * Plugin Name:       CobraVoz Pagos QR para WooCommerce
  * Plugin URI:        https://github.com/nextorsalinas/tienda-funifay
  * Description:       Pasarela de pago CoDi vía Pey para WooCommerce. Al pagar, la tienda solicita un QR a tu API (AWS CDK + Lambda Python + DynamoDB), el cliente lo escanea con su app bancaria y la orden se marca pagada automáticamente. Compatible con Checkout Blocks y HPOS, con checkout en español y prellenado demo.
- * Version:           1.2.13
+ * Version:           1.2.14
  * Author:            Nestor Alonso Salinas Salazar
  * License:           GPL-2.0-or-later
  * Text Domain:       cobravoz-codi
@@ -27,7 +27,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit; // Acceso directo prohibido.
 }
 
-define( 'COBRAVOZ_CODI_VERSION', '1.2.13' );
+define( 'COBRAVOZ_CODI_VERSION', '1.2.14' );
 define( 'COBRAVOZ_CODI_DEFAULT_API_URL', 'https://ijvd64bzfc.execute-api.us-east-2.amazonaws.com' );
 
 /**
@@ -534,6 +534,17 @@ function cobravoz_codi_es_product_tabs( $tabs ) {
 }
 
 /**
+ * Mensaje en español en la página de confirmación / QR (order-received).
+ */
+add_filter( 'woocommerce_thankyou_order_received_text', 'cobravoz_codi_es_thankyou_text', 20, 2 );
+function cobravoz_codi_es_thankyou_text( $text, $order = null ) {
+	if ( $order && is_object( $order ) && method_exists( $order, 'is_paid' ) && $order->is_paid() ) {
+		return '¡Pago confirmado! Tu pedido llegará mañana a tu domicilio.';
+	}
+	return 'Paga ahora y tu pedido llegará mañana a tu domicilio.';
+}
+
+/**
  * Encola el traductor a español en todo el storefront y el prellenado demo en /finalizar-compra/.
  */
 add_action( 'wp_enqueue_scripts', 'cobravoz_codi_enqueue_checkout_es' );
@@ -541,11 +552,9 @@ function cobravoz_codi_enqueue_checkout_es() {
 	if ( is_admin() ) {
 		return;
 	}
-	if ( function_exists( 'is_wc_endpoint_url' ) && is_wc_endpoint_url( 'order-received' ) ) {
-		return;
-	}
 
-	$is_checkout = function_exists( 'is_checkout' ) && is_checkout();
+	$is_order_received = function_exists( 'is_wc_endpoint_url' ) && is_wc_endpoint_url( 'order-received' );
+	$is_checkout       = ( function_exists( 'is_checkout' ) && is_checkout() ) && ! $is_order_received;
 
 	wp_enqueue_script(
 		'cobravoz-codi-checkout-es',
@@ -994,29 +1003,37 @@ function cobravoz_codi_iniciar() {
 				}
 			}
 
+			$cliente = trim( (string) $order->get_formatted_billing_full_name() );
+			if ( '' === $cliente ) {
+				$cliente = trim( (string) $order->get_billing_email() );
+			}
+			if ( '' === $cliente ) {
+				$cliente = 'Cliente Funifay';
+			}
+
 			if ( $order->is_paid() ) {
-				echo '<div class="cobravoz-codi-box cobravoz-codi-paid" style="text-align:center;padding:24px;border:2px solid #16a34a;background:#f0fdf4;color:#14532d;border-radius:10px;margin:20px 0;">';
-				echo '<h2 style="margin:0 0 8px;color:#15803d;">' . esc_html__( '¡Pago CoDi confirmado!', 'cobravoz-codi' ) . '</h2>';
-				echo '<p style="margin:0;"><strong>' . esc_html__( '¡Pago CoDi confirmado! Gracias por tu compra.', 'cobravoz-codi' ) . '</strong></p>';
-				echo '<p style="margin:8px 0 0;font-size:0.95em;">' . esc_html__( 'Pedido:', 'cobravoz-codi' ) . ' <strong>#' . esc_html( $order->get_order_number() ) . '</strong></p>';
+				echo '<div class="cobravoz-codi-box cobravoz-codi-paid" data-customer="' . esc_attr( $cliente ) . '" style="text-align:center;padding:16px;border:2px solid #16a34a;background:#f0fdf4;color:#14532d;border-radius:12px;margin:10px auto;max-width:520px;">';
+				echo '<h2 style="margin:0 0 6px;color:#15803d;font-size:1.25rem;">' . esc_html__( '¡Pago CoDi confirmado!', 'cobravoz-codi' ) . '</h2>';
+				echo '<p style="margin:0;"><strong>' . esc_html__( '¡Pago confirmado! Tu pedido llegará mañana a tu domicilio.', 'cobravoz-codi' ) . '</strong></p>';
+				echo '<p style="margin:6px 0 0;font-size:0.92em;">' . esc_html__( 'Cliente:', 'cobravoz-codi' ) . ' <strong>' . esc_html( $cliente ) . '</strong></p>';
 				echo '</div>';
 				return;
 			}
 
 			$imagen_qr = $this->url_imagen_qr( $order );
 
-			echo '<div class="cobravoz-codi-box" id="cobravoz-codi-box" style="text-align:center;padding:20px;border:1px solid #ddd;border-radius:8px;margin:20px 0;">';
-			echo '<h2>' . esc_html__( 'Paga con CoDi', 'cobravoz-codi' ) . '</h2>';
-			echo '<p>' . esc_html__( 'Abre la app de tu banco, elige CoDi y escanea este código:', 'cobravoz-codi' ) . '</p>';
+			echo '<div class="cobravoz-codi-box" id="cobravoz-codi-box" data-customer="' . esc_attr( $cliente ) . '" style="text-align:center;padding:12px 16px;border:1px solid #cbd5e1;background:#ffffff;border-radius:12px;margin:8px auto;max-width:520px;">';
+			echo '<h2 style="margin:0 0 4px;font-size:1.25rem;">' . esc_html__( 'Paga con CoDi', 'cobravoz-codi' ) . '</h2>';
+			echo '<p style="margin:0 0 8px;font-size:0.92rem;color:#334155;">' . esc_html__( 'Escanea el QR con la app de tu banco. Paga ahora y tu pedido llegará mañana a tu domicilio.', 'cobravoz-codi' ) . '</p>';
 
 			if ( '' !== $imagen_qr ) {
-				echo '<p><img src="' . esc_url( $imagen_qr ) . '" alt="' . esc_attr__( 'Código QR de CoDi', 'cobravoz-codi' ) . '" width="280" height="280" /></p>';
+				echo '<p style="margin:0 0 8px;"><img src="' . esc_url( $imagen_qr ) . '" alt="' . esc_attr__( 'Código QR de CoDi', 'cobravoz-codi' ) . '" width="200" height="200" style="display:block;margin:0 auto;" /></p>';
 			}
 
-			echo '<p>' . esc_html__( 'Monto:', 'cobravoz-codi' ) . ' <strong>' . wp_kses_post( $order->get_formatted_order_total() ) . '</strong>';
-			echo '<br />' . esc_html__( 'Pedido:', 'cobravoz-codi' ) . ' <strong>#' . esc_html( $order->get_order_number() ) . '</strong>';
+			echo '<p style="margin:0 0 4px;font-size:0.92rem;">' . esc_html__( 'Monto:', 'cobravoz-codi' ) . ' <strong>' . wp_kses_post( $order->get_formatted_order_total() ) . '</strong>';
+			echo ' &middot; ' . esc_html__( 'Cliente:', 'cobravoz-codi' ) . ' <strong>' . esc_html( $cliente ) . '</strong>';
 			echo '</p>';
-			echo '<p id="cobravoz-estado">' . esc_html__( 'Esperando tu pago… esta página se actualiza sola.', 'cobravoz-codi' ) . '</p>';
+			echo '<p id="cobravoz-estado" style="margin:0;font-size:0.85rem;color:#475569;">' . esc_html__( 'Esperando tu pago… esta página se actualiza sola.', 'cobravoz-codi' ) . '</p>';
 			echo '</div>';
 
 			$nonce = wp_create_nonce( 'cobravoz_estado_' . $order->get_id() );

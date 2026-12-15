@@ -60,7 +60,19 @@
     "Remove item": "Eliminar producto",
     "Remove": "Eliminar",
     "Powered by": "Impulsado por",
-    "Astra WordPress Theme": "Juguetería Mexicana Funifay"
+    "Astra WordPress Theme": "Juguetería Mexicana Funifay",
+    "Thank you. Your order has been received.": "Paga ahora y tu pedido llegará mañana a tu domicilio.",
+    "ORDER NUMBER:": "CLIENTE:",
+    "Order number:": "Cliente:",
+    "DATE:": "FECHA:",
+    "Date:": "Fecha:",
+    "TOTAL:": "TOTAL:",
+    "Total:": "Total:",
+    "PAYMENT METHOD:": "MÉTODO DE PAGO:",
+    "Payment method:": "Método de pago:",
+    "Order details": "Detalles del pedido",
+    "Subtotal:": "Subtotal:",
+    "Shipping:": "Envío:"
   };
 
   function translateNode(root) {
@@ -123,6 +135,15 @@
       }
       if (trimmed.indexOf("Powered by") !== -1) {
         node.nodeValue = raw.replace("Powered by", "Impulsado por");
+      }
+    }
+
+    var orderCustomerEl = document.querySelector(".cobravoz-codi-box[data-customer]");
+    if (orderCustomerEl) {
+      var customerName = orderCustomerEl.getAttribute("data-customer") || "";
+      var orderStrong = document.querySelector("li.woocommerce-order-overview__order strong");
+      if (customerName && orderStrong && orderStrong.textContent.trim() !== customerName) {
+        orderStrong.textContent = customerName;
       }
     }
 
